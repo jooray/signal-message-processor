@@ -1,19 +1,20 @@
-[tool.poetry]
+[project]
 name = "signal-message-processor"
 version = "0.1.0"
 description = "A Signal message processor for handling group messages and attachments."
-authors = ["Juraj Bednar <juraj@bednar.io>"]
-license = "MIT"
+authors = [{ name = "Juraj Bednar", email = "juraj@bednar.io" }]
+license = { text = "MIT" }
 readme = "README.md"
+requires-python = ">=3.9,<4"
+dependencies = [
+    "sqlite-utils>=3.33.0,<4",
+]
+
+# Application, not a library — neither uv nor Poetry should try to build/install
+# this project itself. There is no PEP standard for "non-package mode", so each
+# tool needs its own marker.
+[tool.uv]
+package = false
+
+[tool.poetry]
 package-mode = false
-
-[tool.poetry.dependencies]
-python = "^3.9"
-sqlite-utils = "^3.33.0"  # SQLite helper library for potential utilities
-
-[tool.poetry.scripts]
-signal-message-processor = "signal_message_processor:main"
-
-[build-system]
-requires = ["poetry-core>=1.0.0"]
-build-backend = "poetry.core.masonry.api"

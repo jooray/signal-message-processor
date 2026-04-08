@@ -1,5 +1,5 @@
 config.json
 messages.db
-poetry.lock
 attachments/
 SPECIFICATION.md
+.venv/

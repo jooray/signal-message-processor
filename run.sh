@@ -10,4 +10,4 @@ if [ ! -d "/sys/fs/cgroup/cpu/$CGROUP_NAME" ] || [ ! -d "/sys/fs/cgroup/memory/$
 fi
 
 echo "Running signal-logger under cgroup '$CGROUP_NAME'..."
-cgexec -g "cpu,memory:$CGROUP_NAME" poetry run python signal_message_processor.py --config config.json --log-level DEBUG
+cgexec -g "cpu,memory:$CGROUP_NAME" uv run python signal_message_processor.py --config config.json --log-level DEBUG
