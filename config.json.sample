@@ -1,5 +1,6 @@
 {
     "phoneNumber": "+123456789",
     "database": "messages.db",
-    "attachmentDirectory": "attachments"
+    "attachmentDirectory": "attachments",
+    "identitySweepInterval": 900
 }

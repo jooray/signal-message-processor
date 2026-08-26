@@ -2,6 +2,7 @@
 
 import json
 import os
+import select
 import sqlite3
 import subprocess
 import base64
@@ -10,6 +11,17 @@ import mimetypes
 import logging
 import argparse
 import re
+
+# An UNTRUSTED identity makes signal-cli silently drop that sender's messages:
+# nothing is logged at this level, nothing is queued for retry, and the sender
+# simply vanishes from the archive until the key is trusted again. A rotated key
+# (new phone, re-registration) is the usual cause, it is invisible until someone
+# notices the silence months later, and the loss is permanent because failed
+# decryptions are never re-delivered. Verifying keys buys an archival logger
+# nothing, so the sweep below trusts every key unconditionally.
+DEFAULT_IDENTITY_SWEEP_INTERVAL = 900  # seconds; also runs once at startup
+SELECT_TIMEOUT = 5  # how often the read loop wakes up to check the sweep timer
+READ_CHUNK_SIZE = 65536
 
 # Configure logging
 logger = logging.getLogger(__name__)
@@ -36,6 +48,53 @@ def get_extension_from_content_type(content_type):
     extension = mimetypes.guess_extension(content_type)
     return extension if extension else ''
 
+def send_request(stdin, request):
+    stdin.write(json.dumps(request) + '\n')
+    stdin.flush()
+
+
+def request_identity_sweep(stdin, counter):
+    """Ask signal-cli for the identity list, so untrusted keys can be trusted."""
+    request_id = f'idsweep-{counter}'
+    send_request(stdin, {'jsonrpc': '2.0', 'method': 'listIdentities', 'id': request_id})
+    logger.debug(f"Requested identity sweep {request_id}")
+    return request_id
+
+
+def process_identity_sweep_response(message, stdin):
+    """Trust every UNTRUSTED identity signal-cli knows about."""
+    if 'error' in message:
+        logger.error(f"listIdentities failed: {message['error']}")
+        return
+
+    identities = message.get('result') or []
+    untrusted = [i for i in identities if i.get('trustLevel') == 'UNTRUSTED']
+    if not untrusted:
+        logger.debug(f"Identity sweep: {len(identities)} identities, none untrusted")
+        return
+
+    logger.info(f"Identity sweep: {len(untrusted)} untrusted of {len(identities)}, trusting all")
+    for identity in untrusted:
+        recipient = identity.get('uuid') or identity.get('number')
+        if not recipient:
+            logger.warning(f"Untrusted identity with no uuid/number: {identity}")
+            continue
+        send_request(stdin, {
+            'jsonrpc': '2.0',
+            'method': 'trust',
+            'params': {'recipient': recipient, 'trustAllKnownKeys': True},
+            'id': f'trust-{recipient}'
+        })
+
+
+def process_trust_response(message):
+    recipient = str(message.get('id', ''))[len('trust-'):]
+    if 'error' in message:
+        logger.error(f"Failed to trust {recipient}: {message['error']}")
+    else:
+        logger.info(f"Trusted identity {recipient}")
+
+
 def main():
     parser = argparse.ArgumentParser(description='Signal Message Processor')
     parser.add_argument('--log-level', default='INFO', choices=['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'],
@@ -51,6 +110,7 @@ def main():
     attachment_dir = config.get("attachmentDirectory", "attachments")
     db_path = config.get("database", "messages.db")
     phone_number = config.get("phoneNumber")
+    sweep_interval = config.get("identitySweepInterval", DEFAULT_IDENTITY_SWEEP_INTERVAL)
 
     if not phone_number:
         logger.error("Phone number not specified in the configuration file")
@@ -92,33 +152,64 @@ def main():
 
     pending_attachments = {}  # Map from request_id to {'message_id': ..., 'attachment_id': ...}
 
+    # Read the raw fd rather than stdout.readline(): the loop has to wake up on
+    # a timer for the identity sweep, and select() cannot see lines already
+    # sitting in a TextIOWrapper's buffer, so mixing the two stalls reads.
+    stdout_fd = signal_cli_process.stdout.fileno()
+    read_buffer = b''
+    sweep_counter = 0
+    next_sweep = 0.0  # sweep immediately on startup
+
     try:
         while True:
-            line = signal_cli_process.stdout.readline()
-            if not line:
-                break  # EOF
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                message = json.loads(line)
-            except json.JSONDecodeError:
-                logger.error(f"Failed to parse JSON: {line}")
+            now = time.monotonic()
+            if now >= next_sweep:
+                sweep_counter += 1
+                request_identity_sweep(signal_cli_process.stdin, sweep_counter)
+                next_sweep = now + sweep_interval
+
+            ready, _, _ = select.select([stdout_fd], [], [], SELECT_TIMEOUT)
+            if not ready:
+                if signal_cli_process.poll() is not None:
+                    logger.error("signal-cli exited unexpectedly")
+                    break
                 continue
 
-            if message.get('method') == 'receive':
-                # Process the incoming message
-                if logger.isEnabledFor(logging.DEBUG):
-                    logger.debug(f"Received message: {json.dumps(message)}")
-                process_incoming_message(message, signal_cli_process.stdin, pending_attachments, conn, cursor, attachment_dir)
-            elif 'id' in message:
-                # This is a response to an attachment request
+            chunk = os.read(stdout_fd, READ_CHUNK_SIZE)
+            if not chunk:
+                break  # EOF
+
+            read_buffer += chunk
+            while b'\n' in read_buffer:
+                raw_line, read_buffer = read_buffer.split(b'\n', 1)
+                # Split on newlines before decoding: a UTF-8 sequence never
+                # contains 0x0A, so every line here is a whole character stream.
+                line = raw_line.decode('utf-8', errors='replace').strip()
+                if not line:
+                    continue
+                try:
+                    message = json.loads(line)
+                except json.JSONDecodeError:
+                    logger.error(f"Failed to parse JSON: {line}")
+                    continue
+
                 request_id = message.get('id')
-                if logger.isEnabledFor(logging.DEBUG):
-                    logger.debug(f"Received attachment with ID '{message.get('id')}'")
-                process_attachment_response(message, request_id, pending_attachments, conn, cursor, attachment_dir)
-            else:
-                logger.warning(f"Unknown message type: {message}")
+                if message.get('method') == 'receive':
+                    # Process the incoming message
+                    if logger.isEnabledFor(logging.DEBUG):
+                        logger.debug(f"Received message: {json.dumps(message)}")
+                    process_incoming_message(message, signal_cli_process.stdin, pending_attachments, conn, cursor, attachment_dir)
+                elif isinstance(request_id, str) and request_id.startswith('idsweep-'):
+                    process_identity_sweep_response(message, signal_cli_process.stdin)
+                elif isinstance(request_id, str) and request_id.startswith('trust-'):
+                    process_trust_response(message)
+                elif request_id is not None:
+                    # This is a response to an attachment request
+                    if logger.isEnabledFor(logging.DEBUG):
+                        logger.debug(f"Received attachment with ID '{request_id}'")
+                    process_attachment_response(message, request_id, pending_attachments, conn, cursor, attachment_dir)
+                else:
+                    logger.warning(f"Unknown message type: {message}")
 
     except KeyboardInterrupt:
         logger.info("Shutting down...")
