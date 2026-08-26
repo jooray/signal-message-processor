@@ -1,40 +1,61 @@
 #!/bin/bash
+# Ensure the script is run as root.
+if [[ $EUID -ne 0 ]]; then
+    echo "Please run this script as root."
+    exit 1
+fi
 
-# Cgroup name
+# Cgroup name and path
 CGROUP_NAME="signal_cli_cgroup"
+CGROUP_PATH="/sys/fs/cgroup/$CGROUP_NAME"
+
+# Account that will run run.sh, and so needs to write cgroup.procs. This script
+# runs as root, so $USER is root here -- prefer the invoking user.
+CGROUP_USER="${CGROUP_USER:-${SUDO_USER:-$USER}}"
 
 # CPU and memory limits
-CPU_QUOTA="25000"  # 25% of one CPU core
-CPU_PERIOD="100000"  # Default period (100ms)
-MEMORY_LIMIT="750M"  # 750MB
+CPU_QUOTA=25000         # 25% of one CPU core in microseconds
+CPU_PERIOD=100000       # CPU period in microseconds
+MEMORY_LIMIT=786432000  # 750 MB in bytes (750 * 1024 * 1024)
 
-echo "Initializing cgroup '$CGROUP_NAME'..."
+echo "Initializing cgroup '$CGROUP_NAME' using cgroups v2..."
 
-# Create CPU cgroup if it doesn't exist
-if [ ! -d "/sys/fs/cgroup/cpu/$CGROUP_NAME" ]; then
-    echo "Creating CPU cgroup..."
-    sudo cgcreate -g "cpu:$CGROUP_NAME"
+# Create the cgroup directory if it doesn't exist
+if [ ! -d "$CGROUP_PATH" ]; then
+    echo "Creating cgroup directory..."
+    mkdir "$CGROUP_PATH"
 else
-    echo "CPU cgroup already exists."
+    echo "Cgroup already exists."
 fi
 
-# Set CPU limits
-echo "Setting CPU quota to $CPU_QUOTA..."
-echo "$CPU_QUOTA" | sudo tee "/sys/fs/cgroup/cpu/$CGROUP_NAME/cpu.cfs_quota_us" > /dev/null
-echo "$CPU_PERIOD" | sudo tee "/sys/fs/cgroup/cpu/$CGROUP_NAME/cpu.cfs_period_us" > /dev/null
-
-# Create memory cgroup if it doesn't exist
-if [ ! -d "/sys/fs/cgroup/memory/$CGROUP_NAME" ]; then
-    echo "Creating memory cgroup..."
-    sudo cgcreate -g "memory:$CGROUP_NAME"
-else
-    echo "Memory cgroup already exists."
+# The parent cgroup is typically /sys/fs/cgroup.
+# Enable CPU and memory controllers if not already enabled.
+PARENT="/sys/fs/cgroup"
+if ! grep -q "+cpu" "$PARENT/cgroup.subtree_control"; then
+    echo "Enabling CPU controller for subtree..."
+    echo "+cpu" > "$PARENT/cgroup.subtree_control"
 fi
 
-# Set memory limits
-echo "Setting memory limit to $MEMORY_LIMIT..."
-echo "$MEMORY_LIMIT" | sudo tee "/sys/fs/cgroup/memory/$CGROUP_NAME/memory.limit_in_bytes" > /dev/null
+if ! grep -q "+memory" "$PARENT/cgroup.subtree_control"; then
+    echo "Enabling Memory controller for subtree..."
+    echo "+memory" > "$PARENT/cgroup.subtree_control"
+fi
 
-sudo bash -c "chown $USER /sys/fs/cgroup/cpu/signal_cli_cgroup/tasks /sys/fs/cgroup/memory/signal_cli_cgroup/tasks"
+# Set CPU limits using cpu.max (format: "quota period")
+echo "Setting CPU limits: quota=${CPU_QUOTA}us, period=${CPU_PERIOD}us..."
+if ! echo "${CPU_QUOTA} ${CPU_PERIOD}" > "$CGROUP_PATH/cpu.max"; then
+    echo "Error: Unable to write to $CGROUP_PATH/cpu.max. Check if the CPU controller is enabled and if SELinux or systemd restrictions are in place."
+    exit 1
+fi
+
+# Set memory limit using memory.max
+echo "Setting memory limit to ${MEMORY_LIMIT} bytes..."
+if ! echo "${MEMORY_LIMIT}" > "$CGROUP_PATH/memory.max"; then
+    echo "Error: Unable to write to $CGROUP_PATH/memory.max. Check if the Memory controller is enabled and if SELinux or systemd restrictions are in place."
+    exit 1
+fi
+
+chown "$CGROUP_USER" "$CGROUP_PATH/cgroup.procs"
 
 echo "Cgroup '$CGROUP_NAME' has been initialized with CPU and memory limits."
+
