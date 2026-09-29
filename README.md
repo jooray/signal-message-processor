@@ -3,6 +3,22 @@
 A Signal message processor for handling group messages and attachments. See
 [`SPECIFICATION.md`](SPECIFICATION.md) for full behavior and design notes.
 
+<!-- jooray-links:start -->
+### More from me
+
+**Related projects**
+
+- [signal-summarizer](https://github.com/jooray/signal-summarizer): AI summaries of Signal groups, runnable locally
+- [signal-monitoring](https://github.com/jooray/signal-monitoring): server monitoring with signal-cli notifications
+- [simple-signal-rest-send](https://github.com/jooray/simple-signal-rest-send): a simple REST API for sending Signal notifications
+- [ha-simplex](https://github.com/jooray/ha-simplex): SimpleX notifications for Home Assistant
+- [simplex-ws-docker](https://github.com/jooray/simplex-ws-docker): Docker image for the SimpleX chat WebSocket bot interface
+
+**Full project showcase:** Part of [Signal Summarizer](https://juraj.bednar.io/showcase/#AI-04) in my project showcase, or [all my projects](https://juraj.bednar.io/showcase/).
+
+I write about building things on [my blog](https://juraj.bednar.io/en/blog-en/). I also wrote a cypherpunk novel, [Tamers of Entropy](https://tamersofentropy.net/), and there is a [trailer](https://tamersofentropy.net/#trailer).
+<!-- jooray-links:end -->
+
 ## Requirements
 
 - Python 3.9 or newer
